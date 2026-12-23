@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var VERSAO = '1.2';
+  var VERSAO = '1.3';
   var C = self.CONFIG || {};
   var MALHA = self.MALHA || [];
   var CHAVE = 'app-expediente-v1';
@@ -66,6 +66,55 @@
   function soNum(v, max) { return String(v || '').replace(/\D/g, '').slice(0, max || 7); }
   function soDec(v) { return String(v || '').replace(/[^0-9,]/g, '').replace(/,(?=.*,)/g, '').slice(0, 8); }
   function disc(n) { return DISC.filter(function (d) { return d.n === n; })[0] || { n: n, c: '#5F707A', u: '' }; }
+
+  function saudacao() { var h = new Date().getHours(); return h >= 5 && h < 12 ? 'Bom dia!' : h >= 12 && h < 18 ? 'Boa tarde!' : 'Boa noite!'; }
+
+  /* ---------- hodômetro: último valor do carro da equipe, guardado neste celular ---------- */
+  var HOD_SALTO = 800;
+  function hodUltimo() { return (S.hod || {})[S.sessao.equipe.code] || null; }
+  function hodGuardar(v, ts) { if (!v) return; S.hod = S.hod || {}; S.hod[S.sessao.equipe.code] = { v: v, ts: ts }; }
+  // tipo: 'inicio' compara com o último registrado; 'fim' e 'abast' com o início de hoje
+  function hodAnalise(tipo, valor, reserva) {
+    var v = Number(soNum(valor)), u = hodUltimo(), dt;
+    if (tipo === 'inicio') {
+      if (reserva) return { txt: 'Carro reserva: use o hodômetro dele.' };
+      if (!u) return { txt: '' };
+      dt = new Date(u.ts);
+      var ref = 'Último registrado: ' + fmt(u.v) + ' km, em ' + pad(dt.getDate()) + '/' + pad(dt.getMonth() + 1);
+      if (!v || String(v).length < String(u.v).length) return { txt: ref, alerta: v ? 'O hodômetro (' + fmt(v) + ') é menor que o último registrado (' + fmt(u.v) + ').' : '' };
+      if (v < u.v) return { txt: ref, ruim: 'É menor que o último registrado.', alerta: 'O hodômetro (' + fmt(v) + ') é menor que o último registrado (' + fmt(u.v) + ').' };
+      if (v - u.v > HOD_SALTO) return { txt: ref, ruim: 'São ' + fmt(v - u.v) + ' km a mais que o último.', alerta: 'O hodômetro tem ' + fmt(v - u.v) + ' km a mais que o último registrado (' + fmt(u.v) + ').' };
+      return { txt: ref };
+    }
+    var hi = Number(S.dia.hodIni || 0);
+    if (!hi) return { txt: '' };
+    var refI = 'No início de hoje: ' + fmt(hi) + ' km';
+    if (!v || String(v).length < String(hi).length) return { txt: refI, alerta: v ? 'O hodômetro (' + fmt(v) + ') é menor que o do início (' + fmt(hi) + ').' : '' };
+    if (v < hi) return { txt: refI, ruim: 'É menor que o do início.', alerta: 'O hodômetro (' + fmt(v) + ') é menor que o do início (' + fmt(hi) + ').' };
+    if (v - hi > HOD_SALTO) return { txt: refI, ruim: 'Daria ' + fmt(v - hi) + ' km hoje.', alerta: 'Pelo hodômetro, foram ' + fmt(v - hi) + ' km hoje.' };
+    return { txt: refI, ok: fmt(v - hi) + ' km rodados' };
+  }
+  function hodDicaHtml(a) {
+    if (!a.txt) return '';
+    return esc(a.txt) + (a.ruim ? '<b class="ruim">' + esc(a.ruim) + ' Confira o painel.</b>' : a.ok ? '<b class="bom">' + esc(a.ok) + '</b>' : '');
+  }
+  function hodDica(tipo, valor, reserva) { return '<div class="hod-dica" id="hod-dica" data-tipo="' + tipo + '" aria-live="polite">' + hodDicaHtml(hodAnalise(tipo, valor, reserva)) + '</div>'; }
+  function hodConfirma(tipo, valor, reserva) { var a = hodAnalise(tipo, valor, reserva).alerta; return !a || confirm(a + ' Está certo?'); }
+
+  /* ---------- disciplinas: primeiro as que a equipe mais usa neste celular ---------- */
+  function discOrdem() {
+    var uso = (S.uso || {})[S.sessao.equipe.code] || {};
+    return DISC.map(function (d, i) { return { d: d, i: i, n: uso[d.n] || 0 }; })
+      .sort(function (a, b) { return b.n - a.n || a.i - b.i; }).map(function (x) { return x.d; });
+  }
+  function discContar(n) { var c = S.sessao.equipe.code; S.uso = S.uso || {}; S.uso[c] = S.uso[c] || {}; S.uso[c][n] = (S.uso[c][n] || 0) + 1; }
+
+  // fim do dia: a partir das 16h (com mais de 4 h de trabalho) ou depois de 9 h de expediente
+  function horaDeEncerrar() {
+    var e = S.dia.exp; if (!e || S.dia.fim) return false;
+    var i = new Date(e.ini), a = new Date();
+    return a - i > 9 * 3600000 || (a.getHours() >= 16 && i.toDateString() === a.toDateString() && a - i > 4 * 3600000);
+  }
 
   /* ---------- estado ---------- */
   var S = carregar();
@@ -278,7 +327,7 @@
   function cabecalho() {
     var e = S.sessao.equipe;
     var data = new Date().toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' });
-    return '<header class="cab"><div class="cab-esq"><div class="cab-eq">' + esc(e.code) + '</div><div class="cab-sub">' + esc(e.conc) + (e.dupla ? ' · ' + esc(e.dupla) : '') + '</div></div>' +
+    return '<header class="cab"><div class="cab-esq"><div class="cab-eq">' + esc(e.code) + ' <small>' + esc(e.conc) + '</small></div>' + (e.dupla ? '<div class="cab-sub">' + String(e.dupla).split(' · ').map(function (n) { return '<span>' + esc(n) + '</span>'; }).join(' ') + '</div>' : '') + '</div>' +
       '<div class="cab-dir"><div class="cab-data">' + esc(data) + '</div><button type="button" class="' + syncClasse() + '" id="sync" data-acao="sincronizar">' + syncTexto() + '</button></div>' +
       '<button type="button" class="cab-menu" aria-label="Menu" data-acao="menu">' + svg('menu', 24) + '</button></header>';
   }
@@ -304,7 +353,7 @@
     return '<div class="tela"><div class="conteudo">' +
       (DEMO ? '<div class="banner teste"><b>Modo de teste.</b> O servidor ainda não foi ligado: qualquer PIN entra e nada é enviado.</div>' : '') +
       (UI.form.aviso ? '<div class="banner alerta">' + esc(UI.form.aviso) + '</div>' : '') +
-      '<div class="marca">Monitoramento · Expediente</div><h1>Bom dia! Qual é a sua equipe?</h1>' +
+      '<div class="marca">Monitoramento · Expediente</div><h1>' + saudacao() + ' Qual é a sua equipe?</h1>' +
       '<div class="bloco-rot">Bloco SP</div>' + chips('SP') + '<div class="bloco-rot">Bloco Sul</div>' + chips('Sul') +
       '<label class="rotulo" for="pin">PIN da equipe</label>' +
       '<input class="campo pin" id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="4" placeholder="4 números" data-campo="pin" value="' + esc(UI.form.pin || '') + '">' +
@@ -320,7 +369,7 @@
       bannerTeste() + bannerLembretes() +
       '<h2>Pronto para começar?</h2>' + '<div class="cartao" id="local" data-titulo="Onde vocês estão agora">' + conteudoLocal() + '</div>' +
       '<label class="rotulo" for="hod">Hodômetro agora (km)</label>' +
-      '<input class="campo" id="hod" type="text" inputmode="numeric" placeholder="Ex.: 154805" data-campo="hod" data-num="7" value="' + esc(f.hod || '') + '">' +
+      '<input class="campo" id="hod" type="text" inputmode="numeric" placeholder="Ex.: 154805" data-campo="hod" data-num="7" value="' + esc(f.hod || '') + '">' + hodDica('inicio', f.hod, f.reserva) +
       '<button type="button" class="toggle" data-acao="reserva" aria-pressed="' + !!f.reserva + '"><span class="caixa">' + (f.reserva ? '<svg class="svg" viewBox="0 0 24 24" width="16" height="16" style="stroke:#fff;stroke-width:3" aria-hidden="true">' + ICO.check + '</svg>' : '') + '</span>' +
       '<span><b>Estamos com outro carro hoje</b><small>Carro reserva ou emprestado de outra equipe</small></span></button>' +
       (f.reserva ? '<div class="reserva"><label class="rotulo" for="placa">Placa do carro de hoje</label>' +
@@ -355,21 +404,24 @@
 
   function telaEmCampo() {
     var d = S.dia, e = d.exp;
+    UI.fimDoDia = horaDeEncerrar();
     var nP = d.itens.filter(function (i) { return i.tipo === 'prod'; }).length, nPa = d.itens.filter(function (i) { return i.tipo === 'parada'; }).length;
     return cabecalho() + '<div class="tela"><div class="conteudo">' + bannerTeste() + bannerLembretes() +
       '<div class="status"><div class="status-rot">Em expediente</div><div class="status-hora">desde ' + hm(e.ini) + '</div>' +
       '<div class="status-sub" id="status-sub">há ' + dur(e.ini, Date.now()) + (e.rod ? ' · início ' + (e.sit === 'Na rodovia' ? 'na rodovia' : e.sit === 'Perto' ? 'perto da rodovia' : 'fora da rodovia') + ' (' + esc(e.rod) + ' ' + kmTxt(e.km) + ')' : ' · início sem GPS') + '</div>' +
-      (e.placa ? '<div class="status-res">Carro reserva hoje · ' + esc(e.placa) + '</div>' : '') + '</div>' +
+      (e.placa ? '<div class="status-res">Carro reserva hoje · ' + esc(e.placa) + '</div>' : '') +
+      (UI.fimDoDia ? '<div class="status-res">Terminaram por hoje? Não esqueçam de encerrar.</div>' : '') + '</div>' +
       '<div class="lista-cab"><h3>Hoje</h3><span>' + nP + (nP === 1 ? ' lançamento' : ' lançamentos') + (nPa ? ' · ' + nPa + (nPa === 1 ? ' parada' : ' paradas') : '') + '</span></div>' +
       (d.itens.length ? d.itens.slice().reverse().map(itemHtml).join('') : '<div class="vazio">Nenhuma produção lançada ainda. Use “Lançar produção” sempre que fechar um trecho.</div>') +
       '</div><div class="rodape"><button type="button" class="btn m roxo" data-acao="irProducao">' + svg('plus', 24) + 'Lançar produção</button>' +
-      '<div class="tres"><button type="button" class="btn-sec" data-acao="irAbast">Abastecer</button><button type="button" class="btn-sec" data-acao="irParada">Parada</button><button type="button" class="btn-sec perigo" data-acao="irEncerrar">Encerrar</button></div></div></div>';
+      '<div class="' + (UI.fimDoDia ? 'duas' : 'tres') + '"><button type="button" class="btn-sec" data-acao="irAbast">Abastecer</button><button type="button" class="btn-sec" data-acao="irParada">Parada</button>' +
+      (UI.fimDoDia ? '</div><button type="button" class="btn-sec perigo forte" data-acao="irEncerrar">' + svg('stop', 22) + 'Encerrar expediente</button>' : '<button type="button" class="btn-sec perigo" data-acao="irEncerrar">Encerrar</button></div>') + '</div></div>';
   }
 
   function telaProducao() {
     var f = UI.form, sel = f.disc || 'Vertical Solo', d = disc(sel);
     return cabecalho() + '<div class="tela"><div class="conteudo" style="padding-top:12px">' + voltar() + '<h2>Lançar produção</h2>' +
-      '<span class="rotulo">Disciplina</span><div class="duas">' + DISC.map(function (x) {
+      '<span class="rotulo">Disciplina</span><div class="duas">' + discOrdem().map(function (x) {
         return '<button type="button" class="disc" data-acao="disc" data-v="' + esc(x.n) + '" aria-pressed="' + (x.n === sel) + '"><span class="dot" style="background:' + x.c + '"></span>' + esc(x.n) + '</button>';
       }).join('') + '</div>' +
       '<label class="rotulo" for="qtd">Quantidade' + (d.u ? ' (' + d.u + ')' : '') + '</label>' +
@@ -403,7 +455,7 @@
       '<span class="rotulo">Foto da nota fiscal (obrigatória)</span>' + blocoFoto('fotoNota', 'Tirar foto da nota', 'a nota inteira, com o valor legível') +
       '<div class="duas" style="margin-top:4px"><div><label class="rotulo" for="litros">Litros</label><input class="campo" id="litros" type="text" inputmode="decimal" placeholder="Ex.: 38,5" data-campo="litros" data-dec value="' + esc(f.litros || '') + '"></div>' +
       '<div><label class="rotulo" for="valor">Valor (R$)</label><input class="campo" id="valor" type="text" inputmode="decimal" placeholder="Ex.: 231,00" data-campo="valor" data-dec value="' + esc(f.valor || '') + '"></div></div>' +
-      '<label class="rotulo" for="abhod">Hodômetro na bomba (km)</label><input class="campo" id="abhod" type="text" inputmode="numeric" placeholder="Ex.: 154890" data-campo="hod" data-num="7" value="' + esc(f.hod || '') + '">' +
+      '<label class="rotulo" for="abhod">Hodômetro na bomba (km)</label><input class="campo" id="abhod" type="text" inputmode="numeric" placeholder="Ex.: 154890" data-campo="hod" data-num="7" value="' + esc(f.hod || '') + '">' + hodDica('abast', f.hod) +
       '<div class="auto">' + svg('pin', 18) + '<span id="local-mini">' + esc(textoMini()) + '</span></div>' +
       '</div><div class="rodape"><button type="button" class="btn m escuro" data-acao="salvarAbast">Salvar abastecimento</button></div></div>';
   }
@@ -422,7 +474,7 @@
       '<h3>Produção do dia</h3>' +
       (tt.length ? tt.map(function (t) { return '<div class="tot"><span class="dot" style="background:' + t.c + '"></span><span>' + esc(t.n) + '</span><b>' + esc(t.v) + '</b></div>'; }).join('')
         : blocoSemProducao(f)) +
-      '<label class="rotulo" for="hodf">Hodômetro na chegada (km)</label><input class="campo" id="hodf" type="text" inputmode="numeric" placeholder="Ex.: 154912" data-campo="hodFim" data-num="7" value="' + esc(f.hodFim || '') + '">' +
+      '<label class="rotulo" for="hodf">Hodômetro na chegada (km)</label><input class="campo" id="hodf" type="text" inputmode="numeric" placeholder="Ex.: 154912" data-campo="hodFim" data-num="7" value="' + esc(f.hodFim || '') + '">' + hodDica('fim', f.hodFim) +
       '</div><div class="rodape"><button type="button" class="btn m vermelho" data-acao="encerrar">' + svg('stop', 22) + 'Confirmar e encerrar</button></div></div>';
   }
 
@@ -579,13 +631,14 @@
       var f = UI.form;
       if (!f.hod) { toast('Informe o hodômetro antes de iniciar.'); return; }
       if (f.reserva && !String(f.placa || '').trim()) { toast('Informe a placa do carro de hoje.'); return; }
+      if (!hodConfirma('inicio', f.hod, f.reserva)) return;
       ocupado('Pegando a localização…');
       baseEv('inicio').then(function (ev) {
         ev.hod = Number(soNum(f.hod));
         if (f.reserva) ev.reserva = { placa: String(f.placa).toUpperCase().replace(/[^A-Z0-9]/g, ''), obs: String(f.obsCarro || '').trim() };
         return registrar(ev).then(function () {
           S.dia.exp = { id: ev.id, ini: ev.ts, rod: ev.local.rod || '', km: ev.local.km, sit: ev.local.sit, placa: ev.reserva ? ev.reserva.placa : '' };
-          S.dia.hodIni = ev.hod; S.dia.aviso = ''; salvar();
+          S.dia.hodIni = ev.hod; S.dia.aviso = ''; if (!ev.reserva) hodGuardar(ev.hod, ev.ts); salvar();
           UI.ocupado = ''; UI.form = {}; ir('emcampo');
           toast('Início gravado às ' + hm(ev.ts) + (ev.local.rod ? ' · ' + ev.local.sit.toLowerCase() : ' · sem GPS'));
         });
@@ -610,7 +663,7 @@
         ev.exp = S.dia.exp.id; ev.disc = dsc; ev.qtd = q; ev.oc = String(f.oc || '').trim(); ev.depois = !!S.dia.fim;
         return registrar(ev).then(function () {
           S.dia.itens.push({ tipo: 'prod', depois: ev.depois, id: ev.id, ts: ev.ts, disc: dsc, qtd: q, oc: ev.oc, local: textoLocal(ev) });
-          S.ultimaDisc = dsc; salvar(); UI.ocupado = ''; voltarPrincipal();
+          S.ultimaDisc = dsc; discContar(dsc); salvar(); UI.ocupado = ''; voltarPrincipal();
           toast(DEMO ? 'Produção salva (teste)' : 'Produção salva');
         });
       }).catch(function () { UI.ocupado = ''; render(); });
@@ -639,6 +692,7 @@
       var f = UI.form;
       if (!f.foto) { toast('Tire a foto da nota antes de salvar.'); return; }
       if (!f.litros || !f.valor) { toast('Informe litros e valor.'); return; }
+      if (f.hod && !hodConfirma('abast', f.hod)) return;
       ocupado('Salvando…');
       baseEv('abast').then(function (ev) {
         ev.exp = S.dia.exp ? S.dia.exp.id : null; ev.litros = soDec(f.litros); ev.valor = soDec(f.valor); ev.depois = !!S.dia.fim;
@@ -662,14 +716,13 @@
       }
       if (semProd && f.semProd === 'outro' && !String(f.obsSemProd || '').trim()) { toast('Escreva o motivo na observação.'); return; }
       if (!f.hodFim) { toast('Informe o hodômetro na chegada.'); return; }
-      var hf = Number(soNum(f.hodFim)), hi = Number(S.dia.hodIni || 0);
-      if (hi && hf < hi && !confirm('O hodômetro da chegada (' + fmt(hf) + ') é menor que o do início (' + fmt(hi) + '). Está certo?')) return;
-      if (hi && hf - hi > 800 && !confirm('Foram ' + fmt(hf - hi) + ' km hoje. Está certo?')) return;
+      var hf = Number(soNum(f.hodFim));
+      if (!hodConfirma('fim', f.hodFim)) return;
       ocupado('Pegando a localização…');
       baseEv('fim').then(function (ev) {
         ev.exp = S.dia.exp.id; ev.hod = hf;
         if (semProd) ev.semProducao = { motivo: semProdNome(f.semProd), obs: String(f.obsSemProd || '').trim() };
-        return registrar(ev).then(function () { S.dia.fim = ev.ts; if (semProd) S.dia.semProducao = { motivo: f.semProd }; salvar(); UI.ocupado = ''; UI.form = {}; ir('fim'); });
+        return registrar(ev).then(function () { S.dia.fim = ev.ts; if (!S.dia.exp.placa) hodGuardar(hf, ev.ts); if (semProd) S.dia.semProducao = { motivo: f.semProd }; salvar(); UI.ocupado = ''; UI.form = {}; ir('fim'); });
       }).catch(function () { UI.ocupado = ''; render(); });
     },
     sincronizar: function () { UI.menu = false; render(); if (DEMO) { toast('Modo de teste: nada é enviado.'); return; } toast('Enviando…'); enviarFila().then(function () { toast(UI.filaN ? 'Ainda sem sinal. Tento de novo sozinho.' : 'Tudo enviado.'); }); },
@@ -726,6 +779,10 @@
   document.addEventListener('input', function (ev) {
     var el = ev.target;
     if (el.hasAttribute('data-num')) { var v = soNum(el.value, Number(el.getAttribute('data-num'))); if (v !== el.value) el.value = v; }
+    if (el.id === 'hod' || el.id === 'hodf' || el.id === 'abhod') {
+      var dica = document.getElementById('hod-dica');
+      if (dica) dica.innerHTML = hodDicaHtml(hodAnalise(dica.getAttribute('data-tipo'), el.value, UI.form.reserva));
+    }
     if (el.hasAttribute('data-dec')) { var w = soDec(el.value); if (w !== el.value) el.value = w; }
     if (el.id === 'pin') { var p = soNum(el.value, 4); if (p !== el.value) el.value = p; }
     if (el.id === 'placa') { var q = el.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 7); if (q !== el.value) el.value = q; }
@@ -750,6 +807,7 @@
   });
   setInterval(function () {
     enviarFila();
+    if (telaAtual() === 'emcampo' && (!UI.tela || UI.tela === 'emcampo') && !UI.menu && !UI.ocupado && !UI.fimDoDia && horaDeEncerrar()) render();
     var s = document.getElementById('status-sub');
     if (s && S.dia.exp) s.textContent = s.textContent.replace(/^há [^·]+/, 'há ' + dur(S.dia.exp.ini, Date.now()) + ' ');
   }, 60000);
