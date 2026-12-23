@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var VERSAO = '1.1';
+  var VERSAO = '1.2';
   var C = self.CONFIG || {};
   var MALHA = self.MALHA || [];
   var CHAVE = 'app-expediente-v1';
@@ -42,6 +42,14 @@
     { k: 'folga', n: 'Folga' },
     { k: 'outro', n: 'Outro' }
   ];
+  var SEMPROD = [
+    { k: 'chuva', n: 'Chuva o dia todo' },
+    { k: 'desloc', n: 'Só deslocamento' },
+    { k: 'trein', n: 'Treinamento ou reunião' },
+    { k: 'carro', n: 'Problema no carro' },
+    { k: 'outro', n: 'Outro motivo' }
+  ];
+  function semProdNome(k) { var m = SEMPROD.filter(function (x) { return x.k === k; })[0]; return m ? m.n : k; }
   function motivoNome(k) { var m = MOTIVOS.filter(function (x) { return x.k === k; })[0]; return m ? m.n : k; }
   function exigeFoto(k) { return k === 'chuva' || k === 'cco'; }
 
@@ -74,8 +82,19 @@
   }
   function salvar() { try { localStorage.setItem(CHAVE, JSON.stringify(S)); } catch (e) { /* cheio */ } }
 
+  function prazoDepois(fim) {
+    var m = new Date(fim); m.setHours(24, 0, 0, 0);
+    return Math.min(m.getTime(), fim + 10 * 3600000);
+  }
+  function podeLancarDepois() { var d = S.dia; return !!(d.fim && !d.diaParado && Date.now() < prazoDepois(d.fim)); }
+
   function virarDia() {
     var d = S.dia;
+    if (d.fim && !d.diaParado) {
+      if (Date.now() < prazoDepois(d.fim)) return;
+      if (d.data !== hoje() || d.fim < Date.now() - 10 * 3600000) { S.dia = novoDia(); salvar(); }
+      return;
+    }
     if (d.data === hoje()) return;
     // expediente da noite ainda aberto (até 14 h depois do início) continua
     if (d.exp && !d.fim && Date.now() - d.exp.ini < 14 * 3600000) return;
@@ -329,6 +348,7 @@
       sub = 'R$ ' + valor + (it.hod ? ' · ' + fmt(it.hod) + ' km' : '') + ' · nota anexada';
       num = String(it.litros).replace('.', ',') + ' L';
     }
+    if (it.depois) sub = 'lançado depois · ' + sub;
     return '<div class="item"><span class="item-ico">' + ico + '</span><div class="item-txt"><b>' + esc(tit) + '</b><small>' + esc(sub) + '</small></div>' +
       '<div class="item-num"><b>' + esc(num) + '</b><small>' + hm(it.ts) + '</small></div></div>';
   }
@@ -401,9 +421,20 @@
       '<div style="margin-top:14px">' + '<div class="cartao" id="local" data-titulo="Saída: onde vocês estão">' + conteudoLocal('Saída: onde vocês estão') + '</div></div>' +
       '<h3>Produção do dia</h3>' +
       (tt.length ? tt.map(function (t) { return '<div class="tot"><span class="dot" style="background:' + t.c + '"></span><span>' + esc(t.n) + '</span><b>' + esc(t.v) + '</b></div>'; }).join('')
-        : '<div class="vazio">Nenhuma produção lançada. Se a equipe produziu, volte e lance antes de encerrar.</div>') +
+        : blocoSemProducao(f)) +
       '<label class="rotulo" for="hodf">Hodômetro na chegada (km)</label><input class="campo" id="hodf" type="text" inputmode="numeric" placeholder="Ex.: 154912" data-campo="hodFim" data-num="7" value="' + esc(f.hodFim || '') + '">' +
       '</div><div class="rodape"><button type="button" class="btn m vermelho" data-acao="encerrar">' + svg('stop', 22) + 'Confirmar e encerrar</button></div></div>';
+  }
+
+  function blocoSemProducao(f) {
+    var h = '<div class="semprod" id="semprod"><b>Vocês não lançaram produção hoje.</b>' +
+      '<p>Se a equipe produziu, lance antes de encerrar. Se não teve produção, diga o motivo.</p>' +
+      '<button type="button" class="btn m roxo" data-acao="irProducao">' + svg('plus', 22) + 'Lançar produção agora</button>' +
+      '<span class="rotulo" style="margin-top:16px">Hoje não teve produção porque:</span><div class="duas">' +
+      SEMPROD.map(function (m) { return '<button type="button" class="chip-sp" data-acao="semProd" data-v="' + m.k + '" aria-pressed="' + (f.semProd === m.k) + '">' + esc(m.n) + '</button>'; }).join('') + '</div>';
+    if (f.semProd) h += '<label class="rotulo" for="obssp">Observação' + (f.semProd === 'outro' ? ' (obrigatória)' : ' (opcional)') + '</label>' +
+      '<textarea class="campo" id="obssp" rows="2" placeholder="Ex.: ficamos na base aguardando o carro" data-campo="obsSemProd">' + esc(f.obsSemProd || '') + '</textarea>';
+    return h + '</div>';
   }
 
   function telaFim() {
@@ -415,15 +446,21 @@
     } else {
       titulo = 'Expediente encerrado';
       linha = hm(d.exp.ini) + ' – ' + hm(d.fim) + ' · ' + dur(d.exp.ini, d.fim);
-      prod = tt.length ? tt.map(function (t) { return t.n + ' ' + t.v; }).join(' · ') : 'Sem produção lançada hoje.';
+      prod = tt.length ? tt.map(function (t) { return t.n + ' ' + t.v; }).join(' · ') :
+        d.semProducao ? 'Sem produção: ' + semProdNome(d.semProducao.motivo) + '.' : 'Sem produção lançada hoje.';
     }
+    var depois = d.itens.filter(function (i) { return i.depois; }).length;
+    var esqueci = podeLancarDepois() ? '<div class="esqueci"><b>Esqueceu de lançar algo?</b>' +
+      '<p>Dá para lançar até ' + hm(prazoDepois(d.fim) - 60000).replace('23:59', 'a meia-noite') + '. Fica marcado como lançado depois do encerramento.</p>' +
+      '<div class="tres"><button type="button" class="btn-sec" data-acao="irProducao">Produção</button><button type="button" class="btn-sec" data-acao="irParada">Parada</button><button type="button" class="btn-sec" data-acao="irAbast">Abastecer</button></div>' +
+      (depois ? '<p style="margin-top:10px">' + depois + (depois === 1 ? ' lançamento feito' : ' lançamentos feitos') + ' depois do encerramento.</p>' : '') + '</div>' : '';
     var envio = DEMO ? ['var(--rule-soft)', 'var(--ink)', 'Modo de teste: nada foi enviado.'] :
       UI.filaN ? ['var(--amber-soft)', 'var(--amber-ink)', 'Salvo no celular. Envia sozinho quando tiver sinal.'] :
       ['var(--green-soft)', 'var(--green)', 'Enviado para a supervisão.'];
     return cabecalho() + '<div class="tela"><div class="conteudo"><div class="fim"><div class="check">' + svg('check', 44) + '</div>' +
       '<h2>' + esc(titulo) + '</h2><p style="font-size:17px">' + esc(linha) + '</p><p style="color:var(--muted);font-size:15px">' + esc(prod) + '</p>' +
       '<div class="envio" id="envio-fim" style="background:' + envio[0] + ';color:' + envio[1] + '">' + envio[2] + '</div>' +
-      '<p class="nota" style="margin-top:22px">Amanhã o app abre pronto para um novo dia.</p></div></div></div>';
+      esqueci + '<p class="nota" style="margin-top:22px">Amanhã o app abre pronto para um novo dia.</p></div></div></div>';
   }
 
   function voltar() { return '<button type="button" class="voltar" data-acao="voltar">' + svg('back', 20) + 'Voltar</button>'; }
@@ -570,14 +607,16 @@
       var dsc = f.disc || 'Vertical Solo';
       ocupado('Salvando…');
       baseEv('producao').then(function (ev) {
-        ev.exp = S.dia.exp.id; ev.disc = dsc; ev.qtd = q; ev.oc = String(f.oc || '').trim();
+        ev.exp = S.dia.exp.id; ev.disc = dsc; ev.qtd = q; ev.oc = String(f.oc || '').trim(); ev.depois = !!S.dia.fim;
         return registrar(ev).then(function () {
-          S.dia.itens.push({ tipo: 'prod', id: ev.id, ts: ev.ts, disc: dsc, qtd: q, oc: ev.oc, local: textoLocal(ev) });
+          S.dia.itens.push({ tipo: 'prod', depois: ev.depois, id: ev.id, ts: ev.ts, disc: dsc, qtd: q, oc: ev.oc, local: textoLocal(ev) });
           S.ultimaDisc = dsc; salvar(); UI.ocupado = ''; voltarPrincipal();
           toast(DEMO ? 'Produção salva (teste)' : 'Produção salva');
         });
       }).catch(function () { UI.ocupado = ''; render(); });
     },
+    semProd: function (el) { lerForm(); var v = el.getAttribute('data-v'); UI.form.semProd = UI.form.semProd === v ? '' : v; render();
+      var b = document.getElementById('semprod'); if (b) b.scrollIntoView({ block: 'center' }); },
     motivo: function (el) { lerForm(); UI.form.motivo = el.getAttribute('data-v'); render(); },
     salvarParada: function () {
       lerForm();
@@ -585,11 +624,11 @@
       if (exigeFoto(mot) && !f.foto) { toast('Tire a foto da pista para registrar a chuva.'); return; }
       ocupado('Salvando…');
       baseEv('parada').then(function (ev) {
-        ev.exp = dia ? null : S.dia.exp.id; ev.motivo = mot; ev.obs = String(f.obs || '').trim(); ev.diaInteiro = dia;
+        ev.exp = dia ? null : S.dia.exp.id; ev.motivo = mot; ev.obs = String(f.obs || '').trim(); ev.diaInteiro = dia; ev.depois = !!S.dia.fim;
         if (f.foto) ev.foto = { b64: f.foto.b64, mime: f.foto.mime };
         return registrar(ev).then(function () {
           if (dia) S.dia.diaParado = { motivo: mot, ts: ev.ts };
-          else S.dia.itens.push({ tipo: 'parada', id: ev.id, ts: ev.ts, motivo: mot, motivoNome: motivoNome(mot), obs: ev.obs, foto: !!f.foto });
+          else S.dia.itens.push({ tipo: 'parada', depois: ev.depois, id: ev.id, ts: ev.ts, motivo: mot, motivoNome: motivoNome(mot), obs: ev.obs, foto: !!f.foto });
           salvar(); UI.ocupado = ''; voltarPrincipal();
           if (!dia) toast('Parada registrada');
         });
@@ -602,11 +641,11 @@
       if (!f.litros || !f.valor) { toast('Informe litros e valor.'); return; }
       ocupado('Salvando…');
       baseEv('abast').then(function (ev) {
-        ev.exp = S.dia.exp ? S.dia.exp.id : null; ev.litros = soDec(f.litros); ev.valor = soDec(f.valor);
+        ev.exp = S.dia.exp ? S.dia.exp.id : null; ev.litros = soDec(f.litros); ev.valor = soDec(f.valor); ev.depois = !!S.dia.fim;
         ev.hod = f.hod ? Number(soNum(f.hod)) : ''; ev.placa = S.dia.exp ? S.dia.exp.placa : '';
         ev.foto = { b64: f.foto.b64, mime: f.foto.mime };
         return registrar(ev).then(function () {
-          S.dia.itens.push({ tipo: 'abast', id: ev.id, ts: ev.ts, litros: ev.litros, valor: ev.valor, hod: ev.hod });
+          S.dia.itens.push({ tipo: 'abast', depois: ev.depois, id: ev.id, ts: ev.ts, litros: ev.litros, valor: ev.valor, hod: ev.hod });
           salvar(); UI.ocupado = ''; voltarPrincipal();
           toast(UI.semSinal ? 'Salvo no celular · a foto sobe quando tiver sinal' : 'Abastecimento salvo');
         });
@@ -615,6 +654,13 @@
     encerrar: function () {
       lerForm();
       var f = UI.form;
+      var semProd = totais().length === 0;
+      if (semProd && !f.semProd) {
+        toast('Lance a produção ou diga por que não teve produção hoje.');
+        var b = document.getElementById('semprod'); if (b) b.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      if (semProd && f.semProd === 'outro' && !String(f.obsSemProd || '').trim()) { toast('Escreva o motivo na observação.'); return; }
       if (!f.hodFim) { toast('Informe o hodômetro na chegada.'); return; }
       var hf = Number(soNum(f.hodFim)), hi = Number(S.dia.hodIni || 0);
       if (hi && hf < hi && !confirm('O hodômetro da chegada (' + fmt(hf) + ') é menor que o do início (' + fmt(hi) + '). Está certo?')) return;
@@ -622,7 +668,8 @@
       ocupado('Pegando a localização…');
       baseEv('fim').then(function (ev) {
         ev.exp = S.dia.exp.id; ev.hod = hf;
-        return registrar(ev).then(function () { S.dia.fim = ev.ts; salvar(); UI.ocupado = ''; UI.form = {}; ir('fim'); });
+        if (semProd) ev.semProducao = { motivo: semProdNome(f.semProd), obs: String(f.obsSemProd || '').trim() };
+        return registrar(ev).then(function () { S.dia.fim = ev.ts; if (semProd) S.dia.semProducao = { motivo: f.semProd }; salvar(); UI.ocupado = ''; UI.form = {}; ir('fim'); });
       }).catch(function () { UI.ocupado = ''; render(); });
     },
     sincronizar: function () { UI.menu = false; render(); if (DEMO) { toast('Modo de teste: nada é enviado.'); return; } toast('Enviando…'); enviarFila().then(function () { toast(UI.filaN ? 'Ainda sem sinal. Tento de novo sozinho.' : 'Tudo enviado.'); }); },

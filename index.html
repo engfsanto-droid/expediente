@@ -189,6 +189,17 @@ textarea.campo { height: auto; padding: 12px 14px; font-size: 16px; resize: none
 .toast { position: absolute; left: 20px; right: 20px; bottom: 150px; background: var(--ink); color: var(--surface); border-radius: 10px; padding: 14px 16px; font-weight: 600; font-size: 15px; text-align: center; z-index: 30; }
 .ocupado { position: absolute; inset: 0; background: rgba(233,236,237,.7); display: flex; align-items: center; justify-content: center; z-index: 25; font-weight: 600; }
 .ocupado div { background: var(--surface); border: 1px solid var(--rule); padding: 14px 18px; border-radius: 10px; }
+
+/* sem produção / esqueci de lançar (v1.2) */
+.semprod { border: 2px solid var(--amber); background: var(--amber-soft); border-radius: 12px; padding: 14px; scroll-margin: 20px; }
+.semprod > b { display: block; font-size: 17px; color: var(--amber-ink); }
+.semprod > p { margin: 4px 0 12px; font-size: 14px; color: var(--amber-ink); }
+.semprod .campo { background: #fff; }
+.chip-sp { min-height: 52px; border-radius: 10px; border: 1px solid var(--rule); background: #fff; font-weight: 600; font-size: 15px; padding: 8px 10px; text-align: left; line-height: 1.2; }
+.chip-sp[aria-pressed="true"] { background: var(--ink); color: var(--surface); border: 2px solid var(--ink); }
+.esqueci { margin-top: 26px; width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 14px; }
+.esqueci > b { display: block; font-size: 17px; }
+.esqueci > p { margin: 4px 0 12px; font-size: 14px; color: var(--muted); }
 </style>
 </head>
 <body>
