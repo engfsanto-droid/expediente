@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  var VERSAO = '1.3';
+  var VERSAO = '1.4';
   var C = self.CONFIG || {};
   var MALHA = self.MALHA || [];
   var CHAVE = 'app-expediente-v1';
@@ -32,6 +32,7 @@
     carro: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/>',
     trein: '<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5"/>',
     folga: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',
+    alerta: '<path d="M12 4L2.5 20h19z"/><path d="M12 10v4M12 17h.01"/>',
     outro: '<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="3"/>'
   };
   var MOTIVOS = [
@@ -49,6 +50,32 @@
     { k: 'carro', n: 'Problema no carro' },
     { k: 'outro', n: 'Outro motivo' }
   ];
+  var PROBLEMAS = [
+    { k: 'oac', n: 'OAC' },
+    { k: 'ds', n: 'DS (drenagem superficial)' },
+    { k: 'pavimento', n: 'Pavimento' },
+    { k: 'vertical', n: 'Sinalização vertical' },
+    { k: 'horizontal', n: 'Sinalização horizontal' },
+    { k: 'outro', n: 'Outro' }
+  ];
+  var GRAVIDADES = [{ k: 'esperar', n: 'Pode esperar' }, { k: 'urgente', n: 'Urgente' }];
+  var MAX_FOTOS = 10;
+  function nomeDe(lista, k) { var m = lista.filter(function (x) { return x.k === k; })[0]; return m ? m.n : ''; }
+  function rodovias() { var v = {}; MALHA.forEach(function (t) { v[t.r] = 1; }); return Object.keys(v).sort(); }
+  function sentidos(rod) { return rod === 'SP-021' ? ['Interna', 'Externa'] : ['Norte', 'Sul', 'Leste', 'Oeste']; }
+  // ponto da malha no km informado (para o mapa, quando a equipe corrige o local do GPS)
+  function pontoKm(rod, km) {
+    for (var k = 0; k < MALHA.length; k++) {
+      if (MALHA[k].r !== rod) continue;
+      for (var i = 0, p = MALHA[k].p; i < p.length - 1; i++) {
+        var a = p[i], b = p[i + 1];
+        if (a[0] === b[0] || km < Math.min(a[0], b[0]) || km > Math.max(a[0], b[0])) continue;
+        var u = (km - a[0]) / (b[0] - a[0]);
+        return { lat: +(a[1] + u * (b[1] - a[1])).toFixed(6), lng: +(a[2] + u * (b[2] - a[2])).toFixed(6), conc: MALHA[k].c };
+      }
+    }
+    return null;
+  }
   function semProdNome(k) { var m = SEMPROD.filter(function (x) { return x.k === k; })[0]; return m ? m.n : k; }
   function motivoNome(k) { var m = MOTIVOS.filter(function (x) { return x.k === k; })[0]; return m ? m.n : k; }
   function exigeFoto(k) { return k === 'chuva' || k === 'cco'; }
@@ -174,7 +201,8 @@
       });
     });
   }
-  function filaAdd(ev) { return tx('readwrite', function (st) { return st.add({ ev: ev, tent: 0, criado: Date.now() }); }); }
+  // grava tudo ou nada: o registro e as fotos entram juntos na fila
+  function filaAddVarios(evs) { return tx('readwrite', function (st) { evs.forEach(function (ev) { st.add({ ev: ev, tent: 0, criado: Date.now() }); }); }); }
   function filaTodos() { return tx('readonly', function (st) { return st.getAll(); }); }
   function filaDel(seq) { return tx('readwrite', function (st) { return st.delete(seq); }); }
   function filaPut(it) { return tx('readwrite', function (st) { return st.put(it); }); }
@@ -214,8 +242,9 @@
     S.rejeitados = (S.rejeitados || []).concat([{ tipo: it.ev.tipo, quando: it.ev.ts, erro: it.erro }]).slice(-20);
     salvar();
   }
-  function registrar(ev) {
-    return filaAdd(ev).then(function () { UI.filaN++; atualizarSync(); enviarFila(); },
+  function registrar(ev) { return registrarVarios([ev]); }
+  function registrarVarios(evs) {
+    return filaAddVarios(evs).then(function () { UI.filaN += evs.length; atualizarSync(); enviarFila(); },
       function () { toast('Não consegui guardar no celular. Tente de novo.'); throw new Error('fila'); });
   }
   function sessaoExpirada() {
@@ -294,6 +323,14 @@
     if (el) el.innerHTML = conteudoLocal(el.getAttribute('data-titulo'));
     var mini = document.getElementById('local-mini');
     if (mini) mini.textContent = textoMini();
+    if (UI.tela === 'problema') {
+      var pk = document.getElementById('prkm'), pr = document.getElementById('prod'), pd = document.getElementById('prob-dica');
+      if (pk && pr && document.activeElement !== pk && document.activeElement !== pr) {
+        var antes = UI.form.prod;
+        if (localProblema()) { pk.value = UI.form.prkm; if (antes !== UI.form.prod) { lerForm2(['probs']); renderFixo(); return; } }
+        if (pd) pd.textContent = dicaLocalProblema();
+      }
+    }
   }
   function textoMini() {
     var l = localizar(GPS.ultimo);
@@ -339,6 +376,8 @@
   }
   function atualizarSync() {
     var b = document.getElementById('sync'); if (b) { b.className = syncClasse(); b.innerHTML = syncTexto(); }
+    var ep = document.getElementById('envio-prob');
+    if (ep && !DEMO && UI.filaN === 0) { ep.style.background = 'var(--green-soft)'; ep.style.color = 'var(--green)'; ep.textContent = 'Enviado para a supervisão.'; }
     var f = document.getElementById('envio-fim');
     if (f && !DEMO && UI.filaN === 0) { f.style.background = 'var(--green-soft)'; f.style.color = 'var(--green)'; f.textContent = 'Enviado para a supervisão.'; }
   }
@@ -388,6 +427,9 @@
       ico = '<span class="dot" style="background:' + d.c + '"></span>'; tit = it.disc;
       sub = (it.oc ? 'OC ' + it.oc + ' · ' : '') + (it.local || '');
       num = fmt(it.qtd) + (d.u ? ' ' + d.u : '');
+    } else if (it.tipo === 'problema') {
+      ico = svg('alerta'); tit = 'Problema · ' + it.classe;
+      sub = (it.grav === 'Urgente' ? 'URGENTE · ' : '') + it.local + (it.fotos ? ' · ' + it.fotos + (it.fotos === 1 ? ' foto' : ' fotos') : '');
     } else if (it.tipo === 'parada') {
       ico = svg('pause'); tit = 'Parada · ' + (it.motivoNome || it.motivo);
       sub = (it.obs || (it.motivo === 'cco' || it.motivoNome === 'Sem liberação do CCO' ? 'conta como chuva' : 'sem observação')) + (it.foto ? ' · com foto' : '');
@@ -411,6 +453,7 @@
       '<div class="status-sub" id="status-sub">há ' + dur(e.ini, Date.now()) + (e.rod ? ' · início ' + (e.sit === 'Na rodovia' ? 'na rodovia' : e.sit === 'Perto' ? 'perto da rodovia' : 'fora da rodovia') + ' (' + esc(e.rod) + ' ' + kmTxt(e.km) + ')' : ' · início sem GPS') + '</div>' +
       (e.placa ? '<div class="status-res">Carro reserva hoje · ' + esc(e.placa) + '</div>' : '') +
       (UI.fimDoDia ? '<div class="status-res">Terminaram por hoje? Não esqueçam de encerrar.</div>' : '') + '</div>' +
+      '<button type="button" class="btn-prob" data-acao="irProblema">' + svg('alerta', 24) + '<span><b>Problema na rodovia</b><small>OAC, DS, pavimento, sinalização…</small></span></button>' +
       '<div class="lista-cab"><h3>Hoje</h3><span>' + nP + (nP === 1 ? ' lançamento' : ' lançamentos') + (nPa ? ' · ' + nPa + (nPa === 1 ? ' parada' : ' paradas') : '') + '</span></div>' +
       (d.itens.length ? d.itens.slice().reverse().map(itemHtml).join('') : '<div class="vazio">Nenhuma produção lançada ainda. Use “Lançar produção” sempre que fechar um trecho.</div>') +
       '</div><div class="rodape"><button type="button" class="btn m roxo" data-acao="irProducao">' + svg('plus', 24) + 'Lançar produção</button>' +
@@ -460,6 +503,63 @@
       '</div><div class="rodape"><button type="button" class="btn m escuro" data-acao="salvarAbast">Salvar abastecimento</button></div></div>';
   }
 
+  /* ---------- problema na rodovia ---------- */
+  function localProblema() {
+    var f = UI.form, l = localizar(GPS.ultimo);
+    if (f.localMexido || !l || l.dist > 3) return false;
+    if (f.prod !== l.rod) f.sentido = '';
+    f.prod = l.rod; f.prkm = String(l.km).replace('.', ',');
+    return true;
+  }
+  function dicaLocalProblema() {
+    var f = UI.form, l = localizar(GPS.ultimo);
+    if (f.localMexido) return 'Local corrigido por vocês.';
+    if (!l) return 'Buscando GPS… Se demorar, preencha a rodovia e o km.';
+    return l.dist > 3 ? 'O celular está longe da rodovia. Informe onde está o problema.' : 'Preenchido pelo GPS. Se o problema for em outro ponto, corrija.';
+  }
+  function chips(lista, acao, sel, classe) {
+    return lista.map(function (x) { return '<button type="button" class="chip-sp ' + (classe || '') + '" data-acao="' + acao + '" data-v="' + esc(x.k) + '" aria-pressed="' + (x.k === sel) + '">' + esc(x.n) + '</button>'; }).join('');
+  }
+  function telaProblema() {
+    localProblema();
+    var f = UI.form, fotos = f.fotos || [], falta = MAX_FOTOS - fotos.length;
+    return cabecalho() + '<div class="tela"><div class="conteudo" style="padding-top:12px">' + voltar() + '<h2>Problema na rodovia</h2>' +
+      '<span class="rotulo">Onde é o problema?</span><div class="duas">' + chips(PROBLEMAS, 'problema', f.classe) + '</div>' +
+      '<label class="rotulo" for="probs">Qual é o problema?' + (f.classe === 'outro' || f.prod === 'Outra' ? ' (obrigatório)' : ' (opcional)') + '</label><textarea class="campo" id="probs" rows="2" maxlength="500" placeholder="Ex.: tubo rompido, água levando o acostamento" data-campo="probs">' + esc(f.probs || '') + '</textarea>' +
+      '<span class="rotulo">Gravidade</span><div class="duas">' + GRAVIDADES.map(function (g) {
+        return '<button type="button" class="chip-sp grav ' + g.k + '" data-acao="gravidade" data-v="' + g.k + '" aria-pressed="' + (g.k === f.grav) + '">' + esc(g.n) + '</button>'; }).join('') + '</div>' +
+      '<span class="rotulo">Fotos (de 1 a ' + MAX_FOTOS + ')</span>' +
+      (fotos.length ? '<div class="fotos">' + fotos.map(function (x, i) { return '<div><img src="' + x.previa + '" alt="Foto ' + (i + 1) + '"><button type="button" data-acao="tirarFoto" data-v="' + i + '" aria-label="Remover foto ' + (i + 1) + '">×</button></div>'; }).join('') + '</div>' : '') +
+      (falta > 0 ? '<label for="fotoProb" class="foto-tile' + (fotos.length ? ' baixa' : '') + '">' + svg('cam', 30) + '<b>' + (fotos.length ? 'Tirar mais uma foto' : 'Tirar foto do problema') + '</b>' + (fotos.length ? '' : '<small>uma de perto e uma mostrando o entorno</small>') + '</label>' +
+        '<label for="fotoGal" class="galeria">Escolher da galeria</label>' +
+        '<input id="fotoProb" type="file" accept="image/*" capture="environment" data-fotos hidden><input id="fotoGal" type="file" accept="image/*" multiple data-fotos hidden>' : '') +
+      '<div class="duas" style="margin-top:18px"><div><label class="rotulo" for="prod">Rodovia</label><select class="campo" id="prod" data-campo="prod"><option value="">Escolha</option>' +
+        rodovias().concat(['Outra']).map(function (r) { return '<option' + (r === f.prod ? ' selected' : '') + '>' + esc(r) + '</option>'; }).join('') + '</select></div>' +
+      '<div><label class="rotulo" for="prkm">Km</label><input class="campo" id="prkm" type="text" inputmode="decimal" placeholder="Ex.: 145,3" data-campo="prkm" data-dec value="' + esc(f.prkm || '') + '"></div></div>' +
+      '<div class="auto" style="margin-top:8px">' + svg('pin', 18) + '<span id="prob-dica">' + esc(dicaLocalProblema()) + '</span></div>' +
+      '<span class="rotulo">Sentido</span><div class="' + (sentidos(f.prod).length === 2 ? 'duas' : 'quatro') + '">' + chips(sentidos(f.prod).map(function (s) { return { k: s, n: s }; }), 'sentido', f.sentido, 'centro') + '</div>' +
+      '</div><div class="rodape"><button type="button" class="btn m roxo" data-acao="salvarProblema">Enviar para a supervisão</button></div></div>';
+  }
+  function problemaTexto(p) {
+    return (p.grav === 'Urgente' ? 'URGENTE · ' : '') + p.classe + '\n' + p.local + ' · sentido ' + p.sentido + '\n' + 'Equipe ' + S.sessao.equipe.code + ' · ' + hoje().split('-').reverse().join('/') + ' ' + hm(p.ts) +
+      (p.obs ? '\n' + p.obs : '') + (p.mapa ? '\n' + p.mapa : '');
+  }
+  function arquivosProblema() {
+    return (UI.form.fotos || []).map(function (x, i) {
+      var b = atob(x.b64), a = new Uint8Array(b.length); for (var j = 0; j < b.length; j++) a[j] = b.charCodeAt(j);
+      return new File([a], 'problema-' + (i + 1) + '.jpg', { type: 'image/jpeg' });
+    });
+  }
+  function telaProblemaOk() {
+    var p = UI.form.feito, naFila = !DEMO && UI.filaN > 0;
+    return cabecalho() + '<div class="tela"><div class="conteudo"><div class="fim"><div class="check">' + svg('check', 44) + '</div>' +
+      '<h2>Problema registrado</h2><p style="font-size:17px">' + esc(p.classe) + '</p>' + (p.obs ? '<p style="font-size:16px">' + esc(p.obs) + '</p>' : '') + '<p style="color:var(--muted);font-size:15px">' + esc(p.local) + ' · sentido ' + esc(p.sentido) + '</p>' +
+      '<div class="envio" id="envio-prob" style="background:' + (DEMO ? 'var(--rule-soft)' : naFila ? 'var(--amber-soft);color:var(--amber-ink)' : 'var(--green-soft);color:var(--green)') + '">' +
+      (DEMO ? 'Modo de teste: nada foi enviado.' : naFila ? 'Salvo no celular. O e-mail sai sozinho quando tiver sinal.' : 'Enviado para a supervisão.') + '</div>' +
+      (navigator.share ? '<button type="button" class="btn-sec" style="margin-top:26px" data-acao="compartilhar">Mandar também no WhatsApp</button><p class="nota" style="margin-top:8px">Abre com as fotos e o texto prontos. Vocês escolhem o grupo.</p>' : '') +
+      '</div></div><div class="rodape"><button type="button" class="btn m roxo" data-acao="voltar">Voltar ao expediente</button></div></div>';
+  }
+
   function totais() {
     var t = {};
     S.dia.itens.forEach(function (i) { if (i.tipo === 'prod') t[i.disc] = (t[i.disc] || 0) + Number(i.qtd); });
@@ -505,6 +605,7 @@
     var esqueci = podeLancarDepois() ? '<div class="esqueci"><b>Esqueceu de lançar algo?</b>' +
       '<p>Dá para lançar até ' + hm(prazoDepois(d.fim) - 60000).replace('23:59', 'a meia-noite') + '. Fica marcado como lançado depois do encerramento.</p>' +
       '<div class="tres"><button type="button" class="btn-sec" data-acao="irProducao">Produção</button><button type="button" class="btn-sec" data-acao="irParada">Parada</button><button type="button" class="btn-sec" data-acao="irAbast">Abastecer</button></div>' +
+      '<button type="button" class="btn-sec" style="margin-top:8px" data-acao="irProblema">Problema na rodovia</button>' +
       (depois ? '<p style="margin-top:10px">' + depois + (depois === 1 ? ' lançamento feito' : ' lançamentos feitos') + ' depois do encerramento.</p>' : '') + '</div>' : '';
     var envio = DEMO ? ['var(--rule-soft)', 'var(--ink)', 'Modo de teste: nada foi enviado.'] :
       UI.filaN ? ['var(--amber-soft)', 'var(--amber-ink)', 'Salvo no celular. Envia sozinho quando tiver sinal.'] :
@@ -567,13 +668,16 @@
   function render() {
     var t = UI.tela || telaAtual();
     var html = ({ login: telaLogin, inicio: telaInicio, emcampo: telaEmCampo, producao: telaProducao, parada: telaParada,
-      abast: telaAbast, encerrar: telaEncerrar, fim: telaFim })[t]();
+      abast: telaAbast, encerrar: telaEncerrar, fim: telaFim, problema: telaProblema, problemaOk: telaProblemaOk })[t]();
     if (UI.menu) html += menuHtml();
     if (UI.ocupado) html += '<div class="ocupado" role="status"><div>' + esc(UI.ocupado) + '</div></div>';
     if (UI.toast) html += '<div class="toast" role="status">' + esc(UI.toast) + '</div>';
     document.getElementById('app').innerHTML = html;
-    if (['inicio', 'producao', 'parada', 'abast', 'encerrar'].indexOf(t) >= 0) gpsLigar();
+    if (['inicio', 'producao', 'parada', 'abast', 'encerrar', 'problema'].indexOf(t) >= 0) gpsLigar();
   }
+
+  // redesenha sem perder o ponto da rolagem (formulário comprido)
+  function renderFixo() { var c = document.querySelector('.conteudo'), y = c ? c.scrollTop : 0; render(); c = document.querySelector('.conteudo'); if (c) c.scrollTop = y; }
 
   function menuHtml() {
     return '<div class="veu" data-acao="fecharMenu"><div class="folha" role="dialog" aria-label="Menu">' +
@@ -598,6 +702,8 @@
   function lerForm() {
     document.querySelectorAll('[data-campo]').forEach(function (el) { UI.form[el.getAttribute('data-campo')] = el.value; });
   }
+
+  function lerForm2(campos) { campos.forEach(function (c) { var el = document.querySelector('[data-campo="' + c + '"]'); if (el) UI.form[c] = el.value; }); }
 
   /* ---------- ações ---------- */
   function baseEv(tipo) {
@@ -648,6 +754,47 @@
     irProducao: function () { UI.form = { disc: S.ultimaDisc || 'Vertical Solo' }; ir('producao'); },
     irParada: function () { UI.form = { motivo: 'chuva' }; ir('parada'); },
     irAbast: function () { UI.form = {}; ir('abast'); },
+    irProblema: function () { UI.form = { fotos: [] }; ir('problema'); },
+    problema: function (el) { lerForm(); UI.form.classe = el.getAttribute('data-v'); renderFixo(); },
+    gravidade: function (el) { lerForm(); UI.form.grav = el.getAttribute('data-v'); renderFixo(); },
+    sentido: function (el) { lerForm(); UI.form.sentido = el.getAttribute('data-v'); renderFixo(); },
+    tirarFoto: function (el) { lerForm(); UI.form.fotos.splice(Number(el.getAttribute('data-v')), 1); renderFixo(); },
+    salvarProblema: function () {
+      lerForm();
+      var f = UI.form, fotos = f.fotos || [], outra = f.prod === 'Outra', obs = String(f.probs || '').trim();
+      var km = f.prkm ? Number(String(f.prkm).replace(',', '.')) : null;
+      if (!f.classe) { toast('Escolha onde é o problema.'); return; }
+      if (!f.grav) { toast('Escolha a gravidade.'); return; }
+      if (!fotos.length) { toast('Tire pelo menos uma foto.'); return; }
+      if (!f.prod) { toast('Escolha a rodovia.'); return; }
+      if (!outra && (km === null || isNaN(km))) { toast('Informe o km.'); return; }
+      if (!f.sentido) { toast('Escolha o sentido.'); return; }
+      if ((outra || f.classe === 'outro') && !obs) { toast(outra ? 'Escreva o problema e qual é a rodovia.' : 'Escreva qual é o problema.'); return; }
+      var ponto = outra ? null : pontoKm(f.prod, km);
+      if (!outra && !ponto && !confirm('O ' + kmTxt(km) + ' fica fora do trecho da ' + f.prod + '. Está certo?')) return;
+      ocupado('Salvando…');
+      baseEv('problema').then(function (ev) {
+        ev.exp = S.dia.exp ? S.dia.exp.id : null; ev.classe = f.classe; ev.grav = f.grav; ev.rod = f.prod; ev.km = km; ev.sentido = f.sentido; ev.obs = obs;
+        ev.corrigido = !!f.localMexido; ev.conc = ponto ? ponto.conc : ''; ev.depois = !!S.dia.fim;
+        // mapa: o GPS, se confere com o local informado; senão, o ponto do km na malha
+        var gpsBate = ev.gps && ev.local.rod === f.prod && ev.local.dist <= 3 && km !== null && Math.abs(ev.local.km - km) <= 1;
+        ev.ponto = gpsBate ? { lat: ev.gps.lat, lng: ev.gps.lng } : ponto ? { lat: ponto.lat, lng: ponto.lng } : outra && ev.gps ? { lat: ev.gps.lat, lng: ev.gps.lng } : null;
+        ev.nFotos = fotos.length;
+        // uma foto por envio: com sinal fraco, um pacote com todas não passaria
+        var envios = [ev].concat(fotos.map(function (x, i) { return { tipo: 'fotoProblema', id: ev.id + '-f' + (i + 1), ts: ev.ts, prob: ev.id, n: i + 1, foto: { b64: x.b64, mime: x.mime } }; }));
+        var feito = { ts: ev.ts, classe: nomeDe(PROBLEMAS, f.classe), grav: nomeDe(GRAVIDADES, f.grav), local: outra ? 'Outra rodovia' : f.prod + ' ' + kmTxt(km), sentido: f.sentido, obs: obs,
+          mapa: ev.ponto ? 'https://www.google.com/maps?q=' + ev.ponto.lat + ',' + ev.ponto.lng : '' };
+        return registrarVarios(envios).then(function () {
+          S.dia.itens.push({ tipo: 'problema', depois: ev.depois, id: ev.id, ts: ev.ts, classe: feito.classe, grav: feito.grav, local: feito.local, fotos: fotos.length });
+          salvar(); UI.ocupado = ''; UI.toast = ''; UI.form = { feito: feito, fotos: fotos }; ir('problemaOk');
+        });
+      }).catch(function () { UI.ocupado = ''; render(); });
+    },
+    compartilhar: function () {
+      var d = { text: problemaTexto(UI.form.feito) }, arq = arquivosProblema();
+      if (navigator.canShare && navigator.canShare({ files: arq })) d.files = arq;
+      navigator.share(d).catch(function () { /* a equipe desistiu */ });
+    },
     irEncerrar: function () { UI.form = {}; ir('encerrar'); },
     voltar: function () { voltarPrincipal(); },
     disc: function (el) { lerForm(); UI.form.disc = el.getAttribute('data-v'); render(); },
@@ -784,11 +931,24 @@
       if (dica) dica.innerHTML = hodDicaHtml(hodAnalise(dica.getAttribute('data-tipo'), el.value, UI.form.reserva));
     }
     if (el.hasAttribute('data-dec')) { var w = soDec(el.value); if (w !== el.value) el.value = w; }
+    if (el.id === 'prkm') { UI.form.localMexido = true; var dl = document.getElementById('prob-dica'); if (dl) dl.textContent = dicaLocalProblema(); }
     if (el.id === 'pin') { var p = soNum(el.value, 4); if (p !== el.value) el.value = p; }
     if (el.id === 'placa') { var q = el.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 7); if (q !== el.value) el.value = q; }
   });
   document.addEventListener('change', function (ev) {
     var el = ev.target;
+    if (el.id === 'prod') { lerForm(); UI.form.localMexido = true; UI.form.sentido = ''; renderFixo(); return; }
+    if (el.hasAttribute('data-fotos') && el.files && el.files.length) {
+      lerForm();
+      var f = UI.form, livres = MAX_FOTOS - f.fotos.length, lista = Array.prototype.slice.call(el.files, 0, livres), sobra = el.files.length > livres, ruim = 0;
+      var tela = document.querySelector('.conteudo'), y = tela ? tela.scrollTop : 0;
+      ocupado('Preparando a foto…');
+      lista.reduce(function (p, arq) { return p.then(function () { return comprimir(arq).then(function (x) { f.fotos.push(x); }, function () { ruim++; }); }); }, Promise.resolve()).then(function () {
+        UI.ocupado = ''; render(); tela = document.querySelector('.conteudo'); if (tela) tela.scrollTop = y;
+        if (ruim) toast('Não consegui ler uma foto. Tente de novo.'); else if (sobra) toast('São no máximo ' + MAX_FOTOS + ' fotos.');
+      });
+      return;
+    }
     if (!el.hasAttribute('data-foto') || !el.files || !el.files[0]) return;
     lerForm(); ocupado('Preparando a foto…');
     comprimir(el.files[0]).then(function (f) { UI.form.foto = f; UI.ocupado = ''; render(); },
